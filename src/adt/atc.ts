@@ -1,6 +1,6 @@
 import { getClient } from "./client.js";
 import { logger } from "../utils/logger.js";
-import { AdtError } from "../utils/errors.js";
+
 import type {
   AdtSystemInfo,
   AdtAtcVariant,
@@ -26,15 +26,9 @@ function isCleanCoreVariant(name: string): boolean {
 
 function detectSystemType(systemId: string, typeStr: string): AdtSystemInfo["systemType"] {
   const upper = (typeStr + systemId).toUpperCase();
-  if (upper.includes("PROD") || upper.includes("PRD") || /P\d{2}/.test(systemId)) {
-    return "production";
-  }
-  if (upper.includes("QA") || upper.includes("QUAL") || upper.includes("TEST")) {
-    return "quality";
-  }
-  if (upper.includes("DEV") || upper.includes("DVL") || /D\d{2}/.test(systemId)) {
-    return "development";
-  }
+  if (upper.includes("PROD") || upper.includes("PRD") || /P\d{2}/.test(systemId)) return "production";
+  if (upper.includes("QA") || upper.includes("QUAL") || upper.includes("TEST")) return "quality";
+  if (upper.includes("DEV") || upper.includes("DVL") || /D\d{2}/.test(systemId)) return "development";
   return "unknown";
 }
 
@@ -42,38 +36,9 @@ export async function discoverSystem(): Promise<AdtSystemInfo> {
   const client = getClient();
   const config = client.getConfig();
 
-  const raw = await client.get<string>("/core/discovery", {
-    headers: { Accept: "application/atomsvc+xml", "x-csrf-token": "Fetch" },
-  });
-
-  type DiscoveryXml = {
-    "service"?: {
-      "workspace"?: {
-        "collection"?: Array<{ "@_href": string; "title"?: string }>;
-      };
-    };
-  };
-
-  const parsed = client.parseXml<DiscoveryXml>(typeof raw === "string" ? raw : String(raw));
-
   let systemId = "UNKNOWN";
   let release = "unknown";
   let kernel = "unknown";
-
-  try {
-    const collections =
-      parsed["service"]?.["workspace"]?.["collection"] ?? [];
-    const titles = Array.isArray(collections)
-      ? collections
-          .map((c) => String(c["title"] ?? ""))
-          .filter(Boolean)
-      : [];
-    if (titles.length > 0) {
-      logger.debug("Discovery collections found", { count: titles.length });
-    }
-  } catch {
-    logger.debug("Could not parse discovery collections");
-  }
 
   try {
     const sysRaw = await client.get<string>("/system/info", {
@@ -83,12 +48,9 @@ export async function discoverSystem(): Promise<AdtSystemInfo> {
       "systemInfo"?: {
         "systemId"?: string;
         "releaseInfo"?: { "@_abapRelease"?: string; "@_kernelRelease"?: string };
-        "systemType"?: string;
       };
     };
-    const sysXml = client.parseXml<SysInfoXml>(
-      typeof sysRaw === "string" ? sysRaw : String(sysRaw)
-    );
+    const sysXml = client.parseXml<SysInfoXml>(typeof sysRaw === "string" ? sysRaw : String(sysRaw));
     const info = sysXml["systemInfo"];
     if (info) {
       systemId = String(info["systemId"] ?? systemId);
@@ -99,10 +61,8 @@ export async function discoverSystem(): Promise<AdtSystemInfo> {
       }
     }
   } catch {
-    logger.debug("System info endpoint not available, using defaults");
+    logger.debug("System info endpoint not available");
   }
-
-  const systemType = detectSystemType(systemId, "");
 
   return {
     systemId,
@@ -111,7 +71,7 @@ export async function discoverSystem(): Promise<AdtSystemInfo> {
     user: config.user,
     release,
     kernel,
-    systemType,
+    systemType: detectSystemType(systemId, ""),
   };
 }
 
@@ -128,22 +88,13 @@ export async function listVariants(filter?: string): Promise<AdtAtcVariant[]> {
         "property"?: Array<{ "@_name"?: string; "@_value"?: string }> | { "@_name"?: string; "@_value"?: string };
       };
       "checkVariants"?: {
-        "checkVariant"?: Array<{
-          "@_name"?: string;
-          "@_description"?: string;
-          "description"?: string;
-        }> | {
-          "@_name"?: string;
-          "@_description"?: string;
-          "description"?: string;
-        };
+        "checkVariant"?: Array<{ "@_name"?: string; "@_description"?: string; "description"?: string }> |
+                         { "@_name"?: string; "@_description"?: string; "description"?: string };
       };
     };
   };
 
   const parsed = client.parseXml<CustomizingXml>(typeof raw === "string" ? raw : String(raw));
-
-  // Try checkVariants first (newer SAP versions)
   const variantContainer = parsed["customizing"]?.["checkVariants"]?.["checkVariant"];
 
   if (variantContainer) {
@@ -160,7 +111,7 @@ export async function listVariants(filter?: string): Promise<AdtAtcVariant[]> {
     return variants;
   }
 
-  // Fallback: extract systemCheckVariant from properties
+  // Fallback: read systemCheckVariant from properties
   const props = parsed["customizing"]?.["properties"]?.["property"];
   const propsArr = props ? (Array.isArray(props) ? props : [props]) : [];
   const systemVariantProp = propsArr.find(p => p["@_name"] === "systemCheckVariant");
@@ -172,13 +123,8 @@ export async function listVariants(filter?: string): Promise<AdtAtcVariant[]> {
 
   if (filter) {
     const upper = filter.toUpperCase();
-    return variants.filter(
-      (v) =>
-        v.variantName.toUpperCase().includes(upper) ||
-        v.description.toUpperCase().includes(upper)
-    );
+    return variants.filter(v => v.variantName.toUpperCase().includes(upper) || v.description.toUpperCase().includes(upper));
   }
-
   return variants;
 }
 
@@ -200,7 +146,6 @@ function inferCategory(checkId: string, message: string): string {
 }
 
 function parseFindings(xml: string, parseXml: <T>(s: string) => T): AtcFinding[] {
-  // With removeNSPrefix:true all namespace prefixes are stripped from element/attr names
   type WorklistFinding = {
     "@_priority"?: string;
     "@_checkId"?: string;
@@ -208,13 +153,11 @@ function parseFindings(xml: string, parseXml: <T>(s: string) => T): AtcFinding[]
     "@_messageTitle"?: string;
     "@_location"?: string;
   };
-
   type WorklistObject = {
     "@_uri"?: string;
     "@_name"?: string;
     "findings"?: { "finding"?: WorklistFinding[] | WorklistFinding };
   };
-
   type WorklistXml = {
     "worklist"?: { "objects"?: { "object"?: WorklistObject[] | WorklistObject } };
   };
@@ -265,17 +208,45 @@ function parseFindings(xml: string, parseXml: <T>(s: string) => T): AtcFinding[]
 }
 
 function extractWorklistId(location: string): string {
-  // Location header format: /sap/bc/adt/atc/worklists/{id}?...  OR just the ID
   try {
     const url = new URL(location, "https://dummy.host");
     const parts = url.pathname.split("/");
     const idx = parts.indexOf("worklists");
     if (idx !== -1 && parts[idx + 1]) return parts[idx + 1]!;
   } catch {
-    // not a full URL — try splitting on "/"
+    // not a full URL
   }
   const stripped = location.split("?")[0] ?? location;
   return stripped.split("/").pop() ?? stripped;
+}
+
+// Normalise a name for comparison: uppercase, strip leading slash
+function normaliseName(s: string): string {
+  return s.toUpperCase().replace(/^\//, "");
+}
+
+// Returns true when a finding's objectUri or objectName matches the requested object
+function matchesScope(finding: AtcFinding, scopeName: string, scopeType: ScopeType): boolean {
+  const upper = normaliseName(scopeName);
+  const uriUpper = normaliseName(finding.objectUri);
+  const nameUpper = normaliseName(finding.objectName);
+
+  // Direct name match
+  if (nameUpper === upper) return true;
+
+  // URI segment match – the object name always appears as the last path segment
+  // e.g. /sap/bc/adt/programs/programs/ZTEST_CLEAN
+  const uriLastSegment = uriUpper.split("/").pop() ?? "";
+  if (uriLastSegment === upper) return true;
+
+  // For classes ADT uses ...oo/classes/<NAME> and objectName is often the include
+  // e.g. ZCLASS=====CCAU  →  strip the trailing padding
+  if (scopeType === "class") {
+    const strippedName = nameUpper.replace(/=+\w*$/, "");
+    if (strippedName === upper) return true;
+  }
+
+  return false;
 }
 
 export async function runAtc(
@@ -289,28 +260,27 @@ export async function runAtc(
   const adtType = ADT_TYPE_MAP[scopeType];
   const objectUri = `/sap/bc/adt/${adtPath}/${encodeURIComponent(scopeName.toUpperCase())}`;
 
-  // Step 1: Get the variant-specific worklist ID
-  // POST /atc/worklists?checkVariant={variant} returns a variant-scoped worklist ID
   logger.info("Starting ATC run", { variant, scopeType, scopeName });
 
+  // Step 1: get a variant-scoped worklist ID
   const variantRes = await client.post<string>(
     `/atc/worklists?checkVariant=${encodeURIComponent(variant)}`,
     undefined,
     { headers: { Accept: "text/plain" } }
   );
-  const variantWorklistId = typeof variantRes.data === "string" ? variantRes.data.trim() : String(variantRes.data).trim();
+  const variantWorklistId = (typeof variantRes.data === "string" ? variantRes.data : String(variantRes.data)).trim();
   logger.debug("Variant worklist ID", { variantWorklistId });
 
-  // Step 2: Run ATC scoped to the object, using the variant worklist
+  // Step 2: trigger the run scoped to the single object
   const runXml = `<?xml version="1.0" encoding="UTF-8"?>
 <atc:run maximumVerdicts="${maxFindings}" xmlns:atc="http://www.sap.com/adt/atc">
-	<objectSets xmlns:adtcore="http://www.sap.com/adt/core">
-		<objectSet kind="inclusive">
-			<adtcore:objectReferences>
-				<adtcore:objectReference adtcore:uri="${objectUri}" adtcore:type="${adtType}"/>
-			</adtcore:objectReferences>
-		</objectSet>
-	</objectSets>
+  <objectSets xmlns:adtcore="http://www.sap.com/adt/core">
+    <objectSet kind="inclusive">
+      <adtcore:objectReferences>
+        <adtcore:objectReference adtcore:uri="${objectUri}" adtcore:type="${adtType}"/>
+      </adtcore:objectReferences>
+    </objectSet>
+  </objectSets>
 </atc:run>`;
 
   logger.debug("ATC run XML", { xml: runXml });
@@ -318,42 +288,37 @@ export async function runAtc(
   const runRes = await client.post<string>(
     `/atc/runs?worklistId=${encodeURIComponent(variantWorklistId)}`,
     runXml,
-    {
-      headers: {
-        Accept: "application/xml",
-        "Content-Type": "application/xml",
-      },
-    }
+    { headers: { Accept: "application/xml", "Content-Type": "application/xml" } }
   );
 
   const responseBody = typeof runRes.data === "string" ? runRes.data : String(runRes.data);
   logger.debug("ATC run response", { body: responseBody.substring(0, 300) });
 
-  // The run response may return a different worklist ID; fall back to variant worklist
-  type RunResponseXml = {
-    "worklistRun"?: { "worklistId"?: string };
-  };
-
+  // Step 3: resolve the worklist ID to read from
+  type RunResponseXml = { "worklistRun"?: { "worklistId"?: string } };
   let worklistId = variantWorklistId;
 
   if (responseBody.trim()) {
     const parsed = client.parseXml<RunResponseXml>(responseBody);
     const raw = parsed["worklistRun"]?.["worklistId"];
-    if (raw !== undefined && String(raw).length > 0 && String(raw) !== "00000000000000000000000000000000") {
-      worklistId = String(raw);
+    if (raw !== undefined) {
+      const candidate = String(raw).trim();
+      if (candidate.length > 0 && candidate !== "00000000000000000000000000000000") {
+        worklistId = candidate;
+      }
     }
   }
 
-  // Fallback to Location header
+  // Also check Location header
   const location = runRes.headers["location"] as string | undefined;
   if (location && worklistId === variantWorklistId) {
     const locId = extractWorklistId(location);
     if (locId && locId !== "00000000000000000000000000000000") worklistId = locId;
   }
 
-  logger.info("ATC run triggered, fetching worklist", { worklistId });
+  logger.info("Fetching worklist", { worklistId });
 
-  // Give the system time to complete the run
+  // Brief pause to let the system complete the check
   await new Promise((resolve) => setTimeout(resolve, 2000));
 
   const worklistRaw = await client.get<string>(
@@ -365,12 +330,10 @@ export async function runAtc(
   logger.debug("Worklist raw length", { bytes: rawXml.length });
 
   const allFindings = parseFindings(rawXml, client.parseXml.bind(client));
-  const upperName = scopeName.toUpperCase();
-  const findings = allFindings.filter(
-    (f) =>
-      f.objectName.toUpperCase() === upperName ||
-      f.objectUri.toUpperCase().includes(`/${upperName}`)
-  );
+  logger.debug("Total findings in worklist", { count: allFindings.length });
+
+  // Keep only findings that belong to the requested object
+  const findings = allFindings.filter((f) => matchesScope(f, scopeName, scopeType));
 
   logger.info("ATC run complete", {
     totalInWorklist: allFindings.length,
@@ -399,17 +362,8 @@ export async function getWorklist(worklistId: string, filterName?: string): Prom
   );
 
   const findings = filterName
-    ? allFindings.filter(
-        (f) =>
-          f.objectName.toUpperCase() === filterName.toUpperCase() ||
-          f.objectUri.toUpperCase().includes(`/${filterName.toUpperCase()}`)
-      )
+    ? allFindings.filter((f) => matchesScope(f, filterName, "program"))
     : allFindings;
 
-  return {
-    runId: worklistId,
-    status: "completed",
-    findingsCount: findings.length,
-    findings,
-  };
+  return { runId: worklistId, status: "completed", findingsCount: findings.length, findings };
 }
