@@ -15,7 +15,11 @@ function formatEntry(entry: LogEntry): string {
   return base;
 }
 
+const LOG_LEVEL = (process.env.MCP_LOG_LEVEL ?? "error").toLowerCase();
+const LEVEL_ORDER: Record<string, number> = { debug: 0, info: 1, warn: 2, error: 3, audit: 4 };
+
 function log(level: LogLevel, message: string, data?: Record<string, unknown>): void {
+  if ((LEVEL_ORDER[level] ?? 0) < (LEVEL_ORDER[LOG_LEVEL] ?? 3)) return;
   const entry: LogEntry = data !== undefined
     ? { timestamp: new Date().toISOString(), level, message, data }
     : { timestamp: new Date().toISOString(), level, message };

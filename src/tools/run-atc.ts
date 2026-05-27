@@ -58,47 +58,60 @@ export const runAtcTool = {
 const PRIORITY_LABEL: Record<1 | 2 | 3, string> = { 1: "Error", 2: "Warning", 3: "Info" };
 const PRIORITY_ICON: Record<1 | 2 | 3, string> = { 1: "🔴", 2: "🟡", 3: "🔵" };
 
-function pad(s: string, len: number): string {
-  return s.length >= len ? s.slice(0, len) : s + " ".repeat(len - s.length);
+function wrap(text: string, width: number): string[] {
+  const words = text.split(" ");
+  const lines: string[] = [];
+  let current = "";
+  for (const word of words) {
+    if (current.length + word.length + 1 > width) {
+      if (current) lines.push(current);
+      current = word;
+    } else {
+      current = current ? `${current} ${word}` : word;
+    }
+  }
+  if (current) lines.push(current);
+  return lines.length > 0 ? lines : [""];
 }
 
-function renderTable(findings: AtcFinding[]): string {
+function row(label: string, value: string): string[] {
+  const W = 64;
+  const wrapped = wrap(value || "—", W);
+  return wrapped.map((line, i) =>
+    `│ ${(i === 0 ? label : "").padEnd(12)} │ ${line.padEnd(W)} │`
+  );
+}
+
+function renderTable(findings: AtcFinding[], objectName: string, packageName: string): string {
   if (findings.length === 0) return "";
 
-  // Column widths
-  const COL = { prio: 9, line: 6, check: 36, category: 14, message: 60 };
+  const lines: string[] = [];
 
-  const divider =
-    "+" + "-".repeat(COL.prio + 2) +
-    "+" + "-".repeat(COL.line + 2) +
-    "+" + "-".repeat(COL.check + 2) +
-    "+" + "-".repeat(COL.category + 2) +
-    "+" + "-".repeat(COL.message + 2) + "+";
+  for (const f of findings) {
+    const prio = `${PRIORITY_ICON[f.priority]} ${PRIORITY_LABEL[f.priority]}`;
+    const refObj = f.refObjType ? `${f.refObjType}  ${f.refObjName}` : f.refObjName;
 
-  const header =
-    "| " + pad("Priority", COL.prio) +
-    " | " + pad("Line", COL.line) +
-    " | " + pad("Check ID", COL.check) +
-    " | " + pad("Category", COL.category) +
-    " | " + pad("Message", COL.message) + " |";
-
-  const rows = findings.map((f) => {
-    const prioText = `${PRIORITY_ICON[f.priority]} ${PRIORITY_LABEL[f.priority]}`;
-    const lineText = f.line > 0 ? String(f.line) : "-";
-    const checkText = f.checkTitle || f.checkId;
-    const catText = f.category;
-    const msgText = f.message;
-
-    return (
-      "| " + pad(prioText, COL.prio) +
-      " | " + pad(lineText, COL.line) +
-      " | " + pad(checkText, COL.check) +
-      " | " + pad(catText, COL.category) +
-      " | " + pad(msgText, COL.message) + " |"
+    lines.push(
+      `┌─────────────────────────────────────────────────────────────────────────────────┐`,
+      `│ Priority: ${prio.padEnd(70)} │`,
+      `├──────────────┬──────────────────────────────────────────────────────────────────┤`,
+      ...row("Program",     objectName),
+      ...row("Package",     packageName),
+      ...row("Line",        f.line > 0 ? String(f.line) : "-"),
+      `├──────────────┼──────────────────────────────────────────────────────────────────┤`,
+      ...row("Check Title", f.checkTitle),
+      ...row("Message",     f.message),
+      `├──────────────┼──────────────────────────────────────────────────────────────────┤`,
+      ...row("Ref Object",  refObj),
+      ...row("Ref Package", f.refPackage),
+      ...row("App Comp.",   f.appComponent),
+      ...row("Successor",   f.successor),
+      `└──────────────┴──────────────────────────────────────────────────────────────────┘`,
+      "",
     );
-  });
+  }
 
-  return [divider, header, divider, ...rows, divider].join("\n");
+  return lines.join("\n");
 }
 
 export async function runAtcTool_handler(input: z.infer<typeof runAtcSchema>): Promise<string> {
@@ -135,7 +148,7 @@ export async function runAtcTool_handler(input: z.infer<typeof runAtcSchema>): P
         if (a.priority !== b.priority) return a.priority - b.priority;
         return a.line - b.line;
       });
-      lines.push(renderTable(sorted));
+      lines.push(renderTable(sorted, scopeName.toUpperCase(), result.findings[0]?.packageName ?? ""));
     }
 
     return lines.join("\n");

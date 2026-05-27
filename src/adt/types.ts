@@ -24,6 +24,12 @@ export interface AtcFinding {
   message: string;
   checkTitle: string;
   category: string;
+  packageName: string;
+  refObjName: string;
+  refObjType: string;
+  refPackage: string;
+  appComponent: string;
+  successor: string;
 }
 
 export interface AtcRunResult {

@@ -6,6 +6,7 @@
       "type": "node",
       "request": "launch",
       "program": "${workspaceFolder}/dist/index.js",
+      "runtimeArgs": ["--no-warnings"],
       "preLaunchTask": "build",
       "envFile": "${workspaceFolder}/.env",
       "console": "integratedTerminal",

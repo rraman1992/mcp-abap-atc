@@ -146,16 +146,19 @@ function inferCategory(checkId: string, message: string): string {
 }
 
 function parseFindings(xml: string, parseXml: <T>(s: string) => T): AtcFinding[] {
+  type WorklistTag = { "@_name"?: string; "@_value"?: string };
   type WorklistFinding = {
     "@_priority"?: string;
     "@_checkId"?: string;
     "@_checkTitle"?: string;
     "@_messageTitle"?: string;
     "@_location"?: string;
+    "tags"?: { "tag"?: WorklistTag[] | WorklistTag };
   };
   type WorklistObject = {
     "@_uri"?: string;
     "@_name"?: string;
+    "@_packageName"?: string;
     "findings"?: { "finding"?: WorklistFinding[] | WorklistFinding };
   };
   type WorklistXml = {
@@ -172,6 +175,7 @@ function parseFindings(xml: string, parseXml: <T>(s: string) => T): AtcFinding[]
   for (const obj of objects) {
     const objectUri = String(obj["@_uri"] ?? "");
     const objectName = String(obj["@_name"] ?? objectUri);
+    const packageName = String(obj["@_packageName"] ?? "");
     const findingContainer = obj["findings"]?.["finding"];
     if (!findingContainer) continue;
 
@@ -190,16 +194,32 @@ function parseFindings(xml: string, parseXml: <T>(s: string) => T): AtcFinding[]
         column = parseInt(lineMatch[2] ?? "0", 10);
       }
 
+      // Parse <tags><tag name="..." value="..."/></tags>
+      const tagContainer = f["tags"]?.["tag"];
+      const tagArr = tagContainer ? (Array.isArray(tagContainer) ? tagContainer : [tagContainer]) : [];
+      const tagMap: Record<string, string> = {};
+      for (const t of tagArr) {
+        const n = String(t["@_name"] ?? "");
+        const v = String(t["@_value"] ?? "");
+        if (n) tagMap[n] = v;
+      }
+
       findings.push({
         checkId,
         priority: parsePriority(f["@_priority"]),
         objectUri,
         objectName,
+        packageName,
         line,
         column,
         message,
         checkTitle: String(f["@_checkTitle"] ?? checkId),
         category: inferCategory(checkId, message),
+        refObjName: tagMap["REF_OBJ_NAME"] ?? "",
+        refObjType: tagMap["REF_OBJ_TYPE"] ?? "",
+        refPackage: tagMap["REF_PACKAGE"] ?? "",
+        appComponent: tagMap["APPLICATION_COMPONENT"] ?? "",
+        successor: tagMap["ADD_INFO"] ?? "",
       });
     }
   }
@@ -258,11 +278,14 @@ export async function runAtc(
   const client = getClient();
   const adtPath = ADT_PATH_MAP[scopeType];
   const adtType = ADT_TYPE_MAP[scopeType];
-  const objectUri = `/sap/bc/adt/${adtPath}/${encodeURIComponent(scopeName.toUpperCase())}`;
+
+  // URI must be lowercase; name must be uppercase
+  const objectUri = `/sap/bc/adt/${adtPath}/${scopeName.toLowerCase()}`;
+  const objectName = scopeName.toUpperCase();
 
   logger.info("Starting ATC run", { variant, scopeType, scopeName });
 
-  // Step 1: get a variant-scoped worklist ID
+  // Step 1: create a variant-scoped worklist (required by this system as worklistId param)
   const variantRes = await client.post<string>(
     `/atc/worklists?checkVariant=${encodeURIComponent(variant)}`,
     undefined,
@@ -271,17 +294,20 @@ export async function runAtc(
   const variantWorklistId = (typeof variantRes.data === "string" ? variantRes.data : String(variantRes.data)).trim();
   logger.debug("Variant worklist ID", { variantWorklistId });
 
-  // Step 2: trigger the run scoped to the single object
-  const runXml = `<?xml version="1.0" encoding="UTF-8"?>
-<atc:run maximumVerdicts="${maxFindings}" xmlns:atc="http://www.sap.com/adt/atc">
-  <objectSets xmlns:adtcore="http://www.sap.com/adt/core">
-    <objectSet kind="inclusive">
-      <adtcore:objectReferences>
-        <adtcore:objectReference adtcore:uri="${objectUri}" adtcore:type="${adtType}"/>
-      </adtcore:objectReferences>
-    </objectSet>
-  </objectSets>
-</atc:run>`;
+  // Step 2: POST a scoped run — adtcore namespace format required by this system
+  // URI must be lowercase, name uppercase
+  const runXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    `<atc:run xmlns:atc="http://www.sap.com/adt/atc">`,
+    '  <objectSets xmlns:adtcore="http://www.sap.com/adt/core">',
+    '    <objectSet kind="inclusive">',
+    '      <adtcore:objectReferences>',
+    `        <adtcore:objectReference adtcore:uri="${objectUri}" adtcore:type="${adtType}" adtcore:name="${objectName}"/>`,
+    '      </adtcore:objectReferences>',
+    '    </objectSet>',
+    '  </objectSets>',
+    '</atc:run>',
+  ].join('\n');
 
   logger.debug("ATC run XML", { xml: runXml });
 
@@ -292,34 +318,31 @@ export async function runAtc(
   );
 
   const responseBody = typeof runRes.data === "string" ? runRes.data : String(runRes.data);
-  logger.debug("ATC run response", { body: responseBody.substring(0, 300) });
+  logger.debug("ATC run response", { body: responseBody.substring(0, 500) });
 
-  // Step 3: resolve the worklist ID to read from
-  type RunResponseXml = { "worklistRun"?: { "worklistId"?: string } };
-  let worklistId = variantWorklistId;
+  // Extract the run-specific worklist ID from Location header or response body
+  let worklistId = "";
 
-  if (responseBody.trim()) {
-    const parsed = client.parseXml<RunResponseXml>(responseBody);
-    const raw = parsed["worklistRun"]?.["worklistId"];
-    if (raw !== undefined) {
-      const candidate = String(raw).trim();
-      if (candidate.length > 0 && candidate !== "00000000000000000000000000000000") {
-        worklistId = candidate;
-      }
-    }
-  }
-
-  // Also check Location header
   const location = runRes.headers["location"] as string | undefined;
-  if (location && worklistId === variantWorklistId) {
+  if (location) {
     const locId = extractWorklistId(location);
     if (locId && locId !== "00000000000000000000000000000000") worklistId = locId;
   }
 
+  if (!worklistId && responseBody.trim()) {
+    const idMatch = responseBody.match(/id="([0-9A-Fa-f]{32})"/);
+    if (idMatch?.[1] && idMatch[1] !== "00000000000000000000000000000000") {
+      worklistId = idMatch[1];
+    }
+  }
+
+  // Fall back to variant worklist ID if no run-specific one returned
+  if (!worklistId) worklistId = variantWorklistId;
+
   logger.info("Fetching worklist", { worklistId });
 
   // Brief pause to let the system complete the check
-  await new Promise((resolve) => setTimeout(resolve, 2000));
+  await new Promise((resolve) => setTimeout(resolve, 500));
 
   const worklistRaw = await client.get<string>(
     `/atc/worklists/${worklistId}?includeExemptedFindings=false`,
@@ -330,9 +353,6 @@ export async function runAtc(
   logger.debug("Worklist raw length", { bytes: rawXml.length });
 
   const allFindings = parseFindings(rawXml, client.parseXml.bind(client));
-  logger.debug("Total findings in worklist", { count: allFindings.length });
-
-  // Keep only findings that belong to the requested object
   const findings = allFindings.filter((f) => matchesScope(f, scopeName, scopeType));
 
   logger.info("ATC run complete", {
